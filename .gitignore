@@ -1,0 +1,23 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+tfplan
+tfplan.*
+crash.log
+crash.*.log
+
+# Schlüssel
+*.pem
+*.key
+
+# Umgebungsvariablen
+.env
+.env.*
+!.env.example
+
+# macOS
+.DS_Store
