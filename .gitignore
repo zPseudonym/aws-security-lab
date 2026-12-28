@@ -21,3 +21,6 @@ crash.*.log
 
 # macOS
 .DS_Store
+
+# Terraform backend settings, see backend.hcl.example
+backend.hcl
