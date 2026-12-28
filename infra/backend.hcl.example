@@ -1,0 +1,2 @@
+# Copy to backend.hcl and use the state_bucket output from bootstrap/.
+bucket = "aws-security-lab-tfstate-xxxxxxxx"
