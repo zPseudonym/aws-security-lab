@@ -13,3 +13,19 @@ output "private_subnet_ids" {
 output "trail_name" {
   value = aws_cloudtrail.main.name
 }
+
+output "db_public_ip" {
+  value = aws_instance.db.public_ip
+}
+
+output "db_private_ip" {
+  value = aws_instance.db.private_ip
+}
+
+output "backup_bucket" {
+  value = aws_s3_bucket.backup.id
+}
+
+output "ssh_command" {
+  value = "ssh -i ~/.ssh/aws-security-lab ubuntu@${aws_instance.db.public_ip}"
+}

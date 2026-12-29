@@ -10,11 +10,11 @@ tfplan.*
 crash.log
 crash.*.log
 
-# Schlüssel
+# Keys
 *.pem
 *.key
 
-# Umgebungsvariablen
+# Environment files
 .env
 .env.*
 !.env.example
