@@ -1,0 +1,187 @@
+#!/bin/bash
+# Sets up MongoDB and the daily backup. Safe to run again.
+set -euo pipefail
+umask 022
+
+export HOME=/root
+export DEBIAN_FRONTEND=noninteractive
+
+LOG=/var/log/db-init.log
+touch "$LOG"
+chmod 600 "$LOG"
+exec > >(tee -a "$LOG") 2>&1
+
+# Intentional: outdated MongoDB release from early 2025.
+MONGODB_VERSION=6.0.20
+MONGOSH_VERSION=2.14.4
+TOOLS_VERSION=100.20.1
+MONGODB_KEY=39BD841E4BE5FB195A65400E6A26B1AE64C3C388
+KEYRING=/usr/share/keyrings/mongodb-6.0.gpg
+
+echo "== Turn off automatic updates"
+# Intentional: the server stays outdated.
+for unit in apt-daily.timer apt-daily-upgrade.timer apt-daily.service apt-daily-upgrade.service unattended-upgrades.service; do
+  systemctl stop "$unit" || true
+  systemctl mask "$unit" || true
+done
+
+apt_get() {
+  apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=5 "$@"
+}
+
+echo "== Install packages"
+apt_get update
+apt_get install -y awscli ca-certificates curl gnupg
+
+curl -fsSL --retry 5 https://pgp.mongodb.com/server-6.0.asc -o /tmp/mongodb.asc
+# Compare the fingerprint, so a swapped key is not trusted.
+fingerprints="$(gpg --batch --with-colons --show-keys /tmp/mongodb.asc | awk -F: '$1 == "fpr" { print $10 }')"
+if [ "$fingerprints" != "$MONGODB_KEY" ]; then
+  echo "Unexpected MongoDB signing key"
+  exit 1
+fi
+gpg --batch --yes --dearmor -o "$KEYRING" /tmp/mongodb.asc
+chmod 644 "$KEYRING"
+echo "deb [arch=amd64 signed-by=$KEYRING] https://repo.mongodb.org/apt/ubuntu focal/mongodb-org/6.0 multiverse" \
+  > /etc/apt/sources.list.d/mongodb-org-6.0.list
+
+apt_get update
+apt_get install -y --allow-downgrades --allow-change-held-packages \
+  "mongodb-org-server=$MONGODB_VERSION" \
+  "mongodb-mongosh=$MONGOSH_VERSION" \
+  "mongodb-database-tools=$TOOLS_VERSION"
+apt-mark hold mongodb-org-server mongodb-mongosh mongodb-database-tools
+
+echo "== Configure MongoDB"
+cat > /etc/mongod.conf <<'EOF'
+storage:
+  dbPath: /var/lib/mongodb
+systemLog:
+  destination: file
+  logAppend: true
+  path: /var/log/mongodb/mongod.log
+net:
+  port: 27017
+  # The security group limits who can reach this port.
+  bindIp: 0.0.0.0
+processManagement:
+  timeZoneInfo: /usr/share/zoneinfo
+security:
+  authorization: enabled
+EOF
+systemctl daemon-reload
+systemctl enable mongod
+systemctl restart mongod
+
+ready=no
+for _ in $(seq 1 60); do
+  if mongosh --quiet --eval 'db.runCommand({ ping: 1 }).ok' >/dev/null 2>&1; then
+    ready=yes
+    break
+  fi
+  sleep 2
+done
+if [ "$ready" != yes ]; then
+  echo "MongoDB did not start"
+  exit 1
+fi
+
+echo "== Read passwords from Parameter Store"
+# The instance role can take a moment to become usable.
+secret() {
+  local value
+  for _ in $(seq 1 30); do
+    if value="$(aws ssm get-parameter --region "${region}" --name "${parameter_prefix}/$1" \
+      --with-decryption --query Parameter.Value --output text)" && [ -n "$value" ]; then
+      printf '%s' "$value"
+      return 0
+    fi
+    sleep 5
+  done
+  echo "Cannot read the password for $1" >&2
+  return 1
+}
+admin_password="$(secret admin)"
+app_password="$(secret app)"
+backup_password="$(secret backup)"
+
+echo "== Create database users"
+cat > /root/mongodb-users.js <<'EOF'
+const admin = db.getSiblingDB("admin");
+const adminPassword = process.env.ADMIN_PASSWORD;
+
+// Without any users, MongoDB lets localhost create the first one.
+try {
+  admin.auth("admin", adminPassword);
+} catch (error) {
+  admin.createUser({ user: "admin", pwd: adminPassword, roles: ["root"] });
+  admin.auth("admin", adminPassword);
+}
+
+function ensureUser(name, password, roles) {
+  if (admin.getUser(name)) {
+    admin.updateUser(name, { pwd: password, roles: roles });
+  } else {
+    admin.createUser({ user: name, pwd: password, roles: roles });
+  }
+}
+
+ensureUser("app", process.env.APP_PASSWORD, [{ role: "readWrite", db: "go-mongodb" }]);
+ensureUser("backup", process.env.BACKUP_PASSWORD, [{ role: "backup", db: "admin" }]);
+print("Users ready");
+EOF
+# Environment variables, because arguments are visible to every local user.
+ADMIN_PASSWORD="$admin_password" APP_PASSWORD="$app_password" BACKUP_PASSWORD="$backup_password" \
+  mongosh --quiet --file /root/mongodb-users.js
+
+echo "== Set up the daily backup"
+touch /etc/mongo-backup.yaml
+chmod 600 /etc/mongo-backup.yaml
+printf 'password: %s\n' "$backup_password" > /etc/mongo-backup.yaml
+unset admin_password app_password backup_password
+
+cat > /usr/local/bin/mongo-backup <<'EOF'
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+file="mongodb-$(date -u +%Y%m%dT%H%M%SZ).archive.gz"
+workdir="$(mktemp -d)"
+trap 'rm -rf "$workdir"' EXIT
+
+mongodump --quiet --config /etc/mongo-backup.yaml --host 127.0.0.1 \
+  --username backup --authenticationDatabase admin \
+  --gzip --archive="$workdir/$file"
+aws s3 cp "$workdir/$file" "s3://${bucket}/$file" --region "${region}" --only-show-errors
+echo "Uploaded $file"
+EOF
+chmod 755 /usr/local/bin/mongo-backup
+
+cat > /etc/systemd/system/mongo-backup.service <<'EOF'
+[Unit]
+Description=Back up MongoDB to S3
+Wants=network-online.target
+After=network-online.target mongod.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mongo-backup
+EOF
+
+cat > /etc/systemd/system/mongo-backup.timer <<'EOF'
+[Unit]
+Description=Back up MongoDB every day
+
+[Timer]
+OnCalendar=*-*-* 02:00:00 UTC
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now mongo-backup.timer
+systemctl start mongo-backup.service
+
+echo "== Setup complete"

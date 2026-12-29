@@ -1,2 +1,3 @@
 # Copy to terraform.tfvars, which is ignored by Git.
-budget_email = "you@example.com"
+budget_email   = "you@example.com"
+ssh_public_key = "ssh-ed25519 AAAA..."

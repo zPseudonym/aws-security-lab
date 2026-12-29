@@ -9,3 +9,13 @@ variable "budget_email" {
   type        = string
   sensitive   = true
 }
+
+variable "ssh_public_key" {
+  description = "Public SSH key for the database server"
+  type        = string
+
+  validation {
+    condition     = startswith(var.ssh_public_key, "ssh-")
+    error_message = "Use the content of the .pub file, not the private key."
+  }
+}
