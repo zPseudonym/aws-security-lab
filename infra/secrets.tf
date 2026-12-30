@@ -23,3 +23,16 @@ resource "aws_ssm_parameter" "mongodb" {
   # Increase to write new passwords. The database keeps the old ones until it is rebuilt.
   value_wo_version = 1
 }
+
+# Signs the login tokens of the app.
+ephemeral "random_password" "session_key" {
+  length  = 48
+  special = false
+}
+
+resource "aws_ssm_parameter" "session_key" {
+  name             = "/security-lab/app/session-key"
+  type             = "SecureString"
+  value_wo         = ephemeral.random_password.session_key.result
+  value_wo_version = 1
+}
