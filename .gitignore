@@ -24,3 +24,6 @@ crash.*.log
 
 # Terraform backend settings, see backend.hcl.example
 backend.hcl
+
+# Image build settings, see app/build.env.example
+app/build.env
