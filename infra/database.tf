@@ -60,11 +60,13 @@ data "aws_iam_policy_document" "db_assume" {
 }
 
 resource "aws_iam_role" "db" {
-  name               = "aws-security-lab-db"
-  assume_role_policy = data.aws_iam_policy_document.db_assume.json
+  name                 = "aws-security-lab-db"
+  assume_role_policy   = data.aws_iam_policy_document.db_assume.json
+  permissions_boundary = aws_iam_policy.db_boundary.arn
 }
 
 # Intentional: the server can create and delete EC2 instances.
+# The boundary in controls.tf limits size and region.
 resource "aws_iam_role_policy_attachment" "db_ec2_full" {
   role       = aws_iam_role.db.name
   policy_arn = "arn:${data.aws_partition.current.partition}:iam::aws:policy/AmazonEC2FullAccess"
