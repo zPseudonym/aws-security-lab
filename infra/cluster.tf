@@ -18,7 +18,36 @@ module "eks" {
   endpoint_public_access  = true
   endpoint_private_access = true
 
-  enable_cluster_creator_admin_permissions = true
+  # Named here, because the module would otherwise give the admin rights
+  # to whoever runs Terraform last, for example the pipeline.
+  enable_cluster_creator_admin_permissions = false
+  access_entries = {
+    cluster_creator = {
+      principal_arn = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:user/${var.cluster_admin_user}"
+
+      policy_associations = {
+        admin = {
+          policy_arn   = "arn:${data.aws_partition.current.partition}:eks::aws:cluster-access-policy/AmazonEKSClusterAdminPolicy"
+          access_scope = { type = "cluster" }
+        }
+      }
+    }
+
+    # The app pipeline may only change its own namespace.
+    app_pipeline = {
+      principal_arn = aws_iam_role.pipeline["app"].arn
+
+      policy_associations = {
+        edit = {
+          policy_arn = "arn:${data.aws_partition.current.partition}:eks::aws:cluster-access-policy/AmazonEKSEditPolicy"
+          access_scope = {
+            type       = "namespace"
+            namespaces = ["tasky"]
+          }
+        }
+      }
+    }
+  }
 
   enabled_log_types                      = ["api", "audit", "authenticator"]
   cloudwatch_log_group_retention_in_days = 14

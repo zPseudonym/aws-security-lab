@@ -1,0 +1,162 @@
+name: Infrastructure
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra.yml"
+      - ".trivyignore.yaml"
+  workflow_dispatch:
+    inputs:
+      allow_destroy:
+        description: Allow the plan to delete or replace resources
+        type: boolean
+        default: false
+
+permissions: {}
+
+env:
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+
+jobs:
+  check:
+    name: Check and scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.12.2
+          terraform_wrapper: false
+      - run: scripts/install-ci-tools.sh trivy
+      - name: Format
+        run: terraform fmt -check -recursive infra
+      - name: Validate
+        working-directory: infra
+        run: |
+          terraform init -backend=false -lockfile=readonly
+          terraform validate
+      # Skips downloaded modules, Trivy loads the ones in use by itself.
+      - name: Scan configuration
+        run: trivy config --skip-version-check --skip-dirs '**/.terraform' --severity HIGH,CRITICAL --exit-code 1 --ignorefile .trivyignore.yaml .
+      - name: Scan for secrets
+        run: trivy fs --skip-version-check --skip-dirs '**/.terraform' --scanners secret --exit-code 1 .
+
+  plan:
+    name: Plan
+    # Pull requests from forks get no access to AWS.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_budget_email: ${{ secrets.BUDGET_EMAIL }}
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+      TF_VAR_cluster_admin_user: ${{ secrets.CLUSTER_ADMIN_USER }}
+      TF_VAR_state_bucket: ${{ secrets.TF_STATE_BUCKET }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.12.2
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/aws-security-lab-pipeline-plan
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      # Compares code and state. The apply job also checks the real resources.
+      - name: Plan
+        run: |
+          set -o pipefail
+          {
+            terraform -chdir=infra init -lockfile=readonly -backend-config="bucket=$TF_VAR_state_bucket"
+            terraform -chdir=infra plan -refresh=false -lock=false -out=tfplan > /dev/null
+          } 2>&1 | scripts/mask-output.sh
+      - name: Summary
+        run: |
+          code=0
+          scripts/plan-summary.sh infra/tfplan > summary.txt || code=$?
+          cat summary.txt
+          {
+            echo "### Terraform plan"
+            echo '```'
+            cat summary.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" = 2 ]; then
+            echo "::warning::This plan deletes or replaces resources."
+          elif [ "$code" != 0 ]; then
+            exit "$code"
+          fi
+
+  apply:
+    name: Apply
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    # Waits for a manual approval, see the settings of this environment.
+    environment: infrastructure
+    concurrency:
+      group: infrastructure
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      TF_VAR_budget_email: ${{ secrets.BUDGET_EMAIL }}
+      TF_VAR_ssh_public_key: ${{ secrets.SSH_PUBLIC_KEY }}
+      TF_VAR_cluster_admin_user: ${{ secrets.CLUSTER_ADMIN_USER }}
+      TF_VAR_state_bucket: ${{ secrets.TF_STATE_BUCKET }}
+      ALLOW_DESTROY: ${{ inputs.allow_destroy || false }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: 1.12.2
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/aws-security-lab-pipeline-apply
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Plan
+        run: |
+          set -o pipefail
+          {
+            terraform -chdir=infra init -lockfile=readonly -backend-config="bucket=$TF_VAR_state_bucket"
+            terraform -chdir=infra plan -lock-timeout=5m -out=tfplan > /dev/null
+          } 2>&1 | scripts/mask-output.sh
+      - name: Stop before deleting anything
+        run: |
+          code=0
+          scripts/plan-summary.sh infra/tfplan || code=$?
+          if [ "$code" = 2 ] && [ "$ALLOW_DESTROY" != true ]; then
+            echo "::error::This plan deletes or replaces resources. Start the workflow by hand with allow_destroy."
+            exit 1
+          elif [ "$code" != 0 ] && [ "$code" != 2 ]; then
+            exit "$code"
+          fi
+      # The outputs contain addresses, so only the result line is shown.
+      - name: Apply
+        run: |
+          set -o pipefail
+          terraform -chdir=infra apply -no-color -lock-timeout=5m tfplan 2>&1 > apply.log | scripts/mask-output.sh
+          grep '^Apply complete' apply.log

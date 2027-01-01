@@ -1,0 +1,77 @@
+name: App
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    paths:
+      - "app/**"
+      - "k8s/**"
+      - "scripts/build-image.sh"
+      - "scripts/deploy-app.sh"
+      - ".github/workflows/app.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scan:
+    name: Build and scan
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: scripts/install-ci-tools.sh trivy
+      - name: Build and scan
+        run: |
+          cp app/build.env.example app/build.env
+          BUILD_ONLY=yes scripts/build-image.sh pull-request
+
+  deploy:
+    name: Build, scan and deploy
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: app
+    concurrency:
+      group: app
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      AWS_REGION: us-east-1
+      CLUSTER_NAME: aws-security-lab
+      REGISTRY_URL: ${{ secrets.AWS_ACCOUNT_ID }}.dkr.ecr.us-east-1.amazonaws.com/tasky
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - run: scripts/install-ci-tools.sh trivy kubectl
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: arn:aws:iam::${{ secrets.AWS_ACCOUNT_ID }}:role/aws-security-lab-pipeline-app
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+      - name: Build, scan and push
+        env:
+          MARKER_NAME: ${{ secrets.MARKER_NAME }}
+          MARKER_TEXT: ${{ secrets.MARKER_TEXT }}
+        run: |
+          set -o pipefail
+          printf 'MARKER_NAME=%q\nMARKER_TEXT=%q\n' "$MARKER_NAME" "$MARKER_TEXT" > app/build.env
+          scripts/build-image.sh 2>&1 | scripts/mask-output.sh
+      - name: Deploy
+        run: |
+          set -o pipefail
+          {
+            aws eks update-kubeconfig --region "$AWS_REGION" --name "$CLUSTER_NAME"
+            APP_ONLY=yes scripts/deploy-app.sh
+          } 2>&1 | scripts/mask-output.sh
