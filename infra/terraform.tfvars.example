@@ -1,3 +1,5 @@
 # Copy to terraform.tfvars, which is ignored by Git.
-budget_email   = "you@example.com"
-ssh_public_key = "ssh-ed25519 AAAA..."
+budget_email       = "you@example.com"
+ssh_public_key     = "ssh-ed25519 AAAA..."
+cluster_admin_user = "your-iam-user"
+state_bucket       = "aws-security-lab-tfstate-xxxxxxxx"

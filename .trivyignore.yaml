@@ -1,0 +1,57 @@
+# Every exception has a reason and an end date. After that date the pipeline fails again.
+misconfigurations:
+  # Weaknesses that this lab needs on purpose.
+  - id: AWS-0107
+    paths: ["infra/database.tf"]
+    expired_at: 2027-01-31
+    statement: "Intentional: SSH on the database server is open to the internet."
+  - id: AWS-0086
+    paths: ["infra/backup.tf"]
+    expired_at: 2027-01-31
+    statement: "Intentional: the backup bucket is public."
+  - id: AWS-0087
+    paths: ["infra/backup.tf"]
+    expired_at: 2027-01-31
+    statement: "Intentional: the backup bucket is public."
+  - id: AWS-0091
+    paths: ["infra/backup.tf"]
+    expired_at: 2027-01-31
+    statement: "Intentional: the backup bucket is public."
+  - id: AWS-0093
+    paths: ["infra/backup.tf"]
+    expired_at: 2027-01-31
+    statement: "Intentional: the backup bucket is public."
+
+  # Risks accepted for a short-lived lab.
+  - id: AWS-0104
+    paths: ["infra/database.tf"]
+    expired_at: 2027-01-31
+    statement: "The server needs package mirrors, S3 and Parameter Store. Production would use VPC endpoints and a proxy."
+  - id: AWS-0040
+    paths: ["terraform-aws-modules/eks/aws/main.tf"]
+    expired_at: 2027-01-31
+    statement: "kubectl and the pipeline need the public endpoint. Access requires IAM."
+  - id: AWS-0041
+    paths: ["terraform-aws-modules/eks/aws/main.tf"]
+    expired_at: 2027-01-31
+    statement: "GitHub runners have no fixed addresses. Access requires IAM."
+  - id: AWS-0039
+    paths: ["terraform-aws-modules/eks/aws/main.tf"]
+    expired_at: 2027-01-31
+    statement: "EKS already encrypts Kubernetes data with an AWS owned key."
+  - id: AWS-0015
+    paths: ["infra/audit.tf"]
+    expired_at: 2027-01-31
+    statement: "The logs are encrypted with an S3 managed key."
+  - id: AWS-0132
+    paths: ["infra/audit.tf"]
+    expired_at: 2027-01-31
+    statement: "The bucket is encrypted with an S3 managed key."
+  - id: AWS-0132
+    paths: ["infra/backup.tf"]
+    expired_at: 2027-01-31
+    statement: "The bucket is encrypted with an S3 managed key."
+  - id: AWS-0132
+    paths: ["infra/bootstrap/main.tf"]
+    expired_at: 2027-01-31
+    statement: "The bucket is encrypted with an S3 managed key."
