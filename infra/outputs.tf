@@ -14,6 +14,10 @@ output "trail_name" {
   value = aws_cloudtrail.main.name
 }
 
+output "audit_bucket" {
+  value = aws_s3_bucket.audit.id
+}
+
 output "db_public_ip" {
   value = aws_instance.db.public_ip
 }

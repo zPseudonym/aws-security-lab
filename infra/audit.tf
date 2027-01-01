@@ -97,6 +97,17 @@ resource "aws_cloudtrail" "main" {
   include_global_service_events = true
   enable_log_file_validation    = true
 
+  # Detective control: records who lists and downloads the public backups.
+  event_selector {
+    read_write_type           = "All"
+    include_management_events = true
+
+    data_resource {
+      type   = "AWS::S3::Object"
+      values = ["${aws_s3_bucket.backup.arn}/"]
+    }
+  }
+
   # CloudTrail checks its write access when the trail is created.
   depends_on = [aws_s3_bucket_policy.audit]
 }

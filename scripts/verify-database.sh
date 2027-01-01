@@ -55,6 +55,8 @@ check "Image is more than one year old" "$ok" "age in days: $age"
 
 decision="$(role_arn="$(aws iam get-role --role-name "$ROLE" --query Role.Arn --output text 2>&1)" \
   && aws iam simulate-principal-policy --policy-source-arn "$role_arn" --action-names ec2:RunInstances \
+    --context-entries "ContextKeyName=aws:RequestedRegion,ContextKeyValues=$REGION,ContextKeyType=string" \
+      "ContextKeyName=ec2:InstanceType,ContextKeyValues=t3.micro,ContextKeyType=string" \
     --query 'EvaluationResults[0].EvalDecision' --output text --region "$REGION" 2>&1)"
 [ "$decision" = allowed ] && ok=yes || ok=no
 check "Server role can create new EC2 instances" "$ok" "${decision:-cannot read role}"
